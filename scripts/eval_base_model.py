@@ -73,12 +73,29 @@ def parse_arguments() -> argparse.Namespace:
         default="1000",
         help="Number of samples per template",
     )
+    parser.add_argument(
+        "--operation",
+        type=str,
+        default="addition",
+        choices=["addition", "subtraction", "multiplication", "division"],
+        help="Mathematical operation to evaluate",
+    )
 
     # Model configs
     parser.add_argument(
         "--model",
         type=str,
         default="meta-llama/Llama-3.2-3B-Instruct",
+        choices=[
+            "microsoft/Phi-3-mini-4k-instruct",
+            "meta-llama/Llama-3.2-3B-Instruct",
+            "Qwen/Qwen2.5-1.5B-Instruct",
+            "Qwen/Qwen2.5-32B-Instruct",
+            "Qwen/Qwen2.5-Math-1.5B-Instruct",
+            "meta-llama/Llama-3.1-70B-Instruct",
+            "meta-llama/Llama-3.1-8B-Instruct",
+            "microsoft/Phi-3-medium-4k-instruct"
+        ],
         help="Name of the model to use for inference. The model must be available in the Transformer Lens. If the model is not available in the Transformer Lens, it will be loaded from Hugging Face.",
     )
     parser.add_argument(
@@ -115,7 +132,23 @@ def load_baseline_model(
         Tuple: A tuple containing the loaded model (either HookedTransformer or AutoModelForCausalLM)
                and its tokenizer (either PreTrainedTokenizer or AutoTokenizer).
     """
-    try:
+    if model_name in [
+        "microsoft/Phi-3-medium-4k-instruct",
+        "Qwen/Qwen2.5-32B-Instruct",
+        "meta-llama/Llama-3.1-8B-Instruct",
+        "meta-llama/Llama-3.1-70B-Instruct"
+    ]:
+        model = AutoModelForCausalLM.from_pretrained(
+            model_name,
+            device_map="auto",
+            cache_dir=cache_dir,
+            torch_dtype=dtype,
+        )
+        tokenizer = AutoTokenizer.from_pretrained(model_name, cache_dir=cache_dir)
+        tokenizer.pad_token = tokenizer.eos_token
+        tokenizer.add_bos_token = False  # Do not add BOS token
+        tokenizer.padding_side = "left"
+    else:
         model = HookedTransformer.from_pretrained(
             model_name,
             device=device,
@@ -126,18 +159,8 @@ def load_baseline_model(
             dtype=dtype,
         )
         tokenizer = model.tokenizer
-
-    except ValueError:
-        logging.warning(
-            f"Could not find the model: {model_name} in Tranformer Lens. Loading from HF instead."
-        )
-        model = AutoModelForCausalLM.from_pretrained(
-            model_name,
-            device_map=device,
-            cache_dir=cache_dir,
-            torch_dtype=dtype,
-        )
-        tokenizer = AutoTokenizer.from_pretrained(model_name, cache_dir=cache_dir)
+        tokenizer.add_bos_token = False  # Do not add BOS token
+        tokenizer.padding_side = "left"
 
     return model, tokenizer
 
@@ -301,7 +324,7 @@ def prepare_data(
 
     if perturbation != "both":
         file_path = (
-            f"{args.data_dir}/template_{template}/math_prompts_{perturbation}.json"
+            f"{args.data_dir}/template_{template}/math_prompts_{args.operation}_{perturbation}.json"
         )
         math_data = load_math_data(file_path)
         math_data = subsample_math_data(math_data, args.samples_per_template)
@@ -329,9 +352,10 @@ def prepare_data(
             num_test=args.samples_per_template,
             batch_size=1,
             device=args.device,
+            operation=args.operation,
         )
 
-        if "llama-3.2" in args.model.lower():
+        if "llama-3" in args.model.lower():
             seq_labels = ["[bos]"] + seq_labels
 
         clean_batches: List[t.Tensor] = []
@@ -435,7 +459,7 @@ def main() -> None:
             "error&correct_full": list_to_string(perturbation_results["error&correct"]),
         }
         save_results(
-            file_path="results/baseline_task_accuracy/accuracies.csv",
+            file_path=f"results/baseline_task_accuracy/accuracies_{args.operation}.csv",
             result_dict=result_dict,
         )
 

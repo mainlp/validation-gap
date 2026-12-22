@@ -68,6 +68,13 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument(
         "--batch_size", type=int, default=2, help="Batch size for data loading"
     )
+    parser.add_argument(
+        "--operation",
+        type=str,
+        default="addition",
+        choices=["addition", "subtraction", "multiplication", "division"],
+        help="Mathematical operation to run intervention on",
+    )
 
     # Model & circuit config
     parser.add_argument(
@@ -251,6 +258,7 @@ def prepare_data(
         num_test=args.test_size,
         batch_size=args.batch_size,
         device=args.device,
+        operation=args.operation,
     )
 
     if "llama-3.2" in model_name.lower():
@@ -349,7 +357,7 @@ def main() -> None:
     logging.info(f"Random intervention mean accuracies: {np.mean(random_accuracies)}")
 
     os.makedirs(args.save_plot_dir, exist_ok=True)
-    uid = f"alpha_{args.alpha}_{args.single_perturbation_data}-to-both_gradfunc_{args.grad_function}_ansfunc_{args.answer_function}_train_size_{args.train_size}"
+    uid = f"{args.operation}_alpha_{args.alpha}_{args.single_perturbation_data}-to-both_gradfunc_{args.grad_function}_ansfunc_{args.answer_function}_train_size_{args.train_size}"
     file_path = f"{args.save_plot_dir}/{save_model_name}_{uid}.png"
 
     bar_plot_attention_interventions(

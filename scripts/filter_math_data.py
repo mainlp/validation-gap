@@ -6,10 +6,10 @@ import argparse
 
 import torch as t
 from transformer_lens import HookedTransformer
+from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from llm_error_detection.data_prep.math_filterer import filter_math_data
-from llm_error_detection.utils import set_seed, setup_logging
-
+from llm_error_detection.utils import set_seed, setup_logging 
 
 def parse_arguments() -> argparse.Namespace:
     """
@@ -60,7 +60,11 @@ def parse_arguments() -> argparse.Namespace:
             "microsoft/Phi-3-mini-4k-instruct",
             "meta-llama/Llama-3.2-3B-Instruct",
             "Qwen/Qwen2.5-1.5B-Instruct",
+            "Qwen/Qwen2.5-32B-Instruct",
             "Qwen/Qwen2.5-Math-1.5B-Instruct",
+            "meta-llama/Llama-3.1-70B-Instruct",
+            "meta-llama/Llama-3.1-8B-Instruct",
+            "microsoft/Phi-3-medium-4k-instruct"
         ],
         help="Name of the model to use",
     )
@@ -72,6 +76,14 @@ def parse_arguments() -> argparse.Namespace:
         type=str,
         default="bfloat16",
         help="Data type to use for model weights",
+    )
+    parser.add_argument(
+        "--operations",
+        type=str,
+        nargs="+",
+        default=["addition", "subtraction", "multiplication", "division"],
+        choices=["addition", "subtraction", "multiplication", "division"],
+        help="Mathematical operations to filter data for",
     )
     args = parser.parse_args()
     return args
@@ -93,38 +105,75 @@ def main():
 
     template = "full" if args.template == "full" else f"template_{args.template}"
 
-    model = HookedTransformer.from_pretrained(
-        args.model,
-        device=args.device,
-        fold_ln=False,
-        center_writing_weights=False,
-        center_unembed=False,
-        cache_dir=args.cache_dir,
-        dtype=args.dtype,
-    )
-    tokenizer = model.tokenizer
-    tokenizer.add_bos_token = False  # Do not add BOS token
-    tokenizer.padding_side = "left"
-
-    for perturbation, check_answer in [
-        ("z1", True),
-        ("z2", True),
-        ("both", True),
-        ("shortened_z1", True),
-        ("computation", True),
-        ("both", False),
+    if args.model in [
+        "microsoft/Phi-3-medium-4k-instruct",
+        "Qwen/Qwen2.5-32B-Instruct",
+        "meta-llama/Llama-3.1-8B-Instruct",
+        "meta-llama/Llama-3.1-70B-Instruct"
     ]:
-        filter_math_data(
-            data_dir=args.data_dir,
-            model_name=args.model,
-            model=model,
-            tokenizer=tokenizer,
-            perturbation=perturbation,
-            template=template,
-            device=args.device,
-            batch_size=args.batch_size,
-            check_answers=check_answer,
+        model = AutoModelForCausalLM.from_pretrained(
+            args.model,
+            device_map="auto",
+            cache_dir=args.cache_dir,
+            torch_dtype=args.dtype,
         )
+        tokenizer = AutoTokenizer.from_pretrained(args.model, cache_dir=args.cache_dir)
+        tokenizer.pad_token = tokenizer.eos_token
+        tokenizer.add_bos_token = False  # Do not add BOS token
+        tokenizer.padding_side = "left"
+    else:
+        model = HookedTransformer.from_pretrained(
+            args.model,
+            device=args.device,
+            fold_ln=False,
+            center_writing_weights=False,
+            center_unembed=False,
+            cache_dir=args.cache_dir,
+            dtype=args.dtype,
+        )
+        tokenizer = model.tokenizer
+        tokenizer.add_bos_token = False  # Do not add BOS token
+        tokenizer.padding_side = "left"
+   
+    # Filter data for each operation
+    for operation in args.operations:
+        print(f"Filtering data for {operation}...")
+        
+        # For addition, use all perturbations (original behavior)
+        if operation == "addition":
+            perturbations_to_filter = [
+                ("z1", True),
+                ("z2", True),
+                ("both", True),
+                ("shortened_z1", True),
+                ("computation", True),
+                ("both", False),
+            ]
+        else:
+            # For other operations, only use z1, z2, and both
+            perturbations_to_filter = [
+                ("z1", True),
+                ("z2", True),
+                ("both", True),
+            ]
+        
+        for perturbation, check_answer in perturbations_to_filter:
+            filter_math_data(
+                data_dir=args.data_dir,
+                model_name=args.model,
+                model=model,
+                tokenizer=tokenizer,
+                perturbation=perturbation,
+                template=template,
+                device=args.device,
+                batch_size=args.batch_size,
+                check_answers=check_answer,
+                operation=operation,
+            )
+        
+        print(f"Completed filtering data for {operation}")
+    
+    print(f"All data filtering completed for operations: {', '.join(args.operations)}")
 
 
 if __name__ == "__main__":
