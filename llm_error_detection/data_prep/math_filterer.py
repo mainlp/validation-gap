@@ -14,7 +14,11 @@ from tqdm import tqdm
 from transformer_lens import HookedTransformer
 from transformers import AutoModelForCausalLM, AutoTokenizer, PreTrainedTokenizer
 
-from llm_error_detection.data_prep.math_generator import obtain_number_pair
+from llm_error_detection.data_prep.math_generator import (
+    obtain_number_pair,
+    obtain_operation_and_numbers,
+    OPERATIONS,
+)
 from llm_error_detection.data_prep.seq_label_generator import gen_seq_labels
 from llm_error_detection.utils import save_dict_to_json
 
@@ -167,11 +171,11 @@ def convert_chat_format_to_str(
         output = tokenizer.apply_chat_template(
             chat, tokenize=False, add_generation_prompt=False
         )
-        if re.match(r"meta-llama/Llama-3.2-.*-Instruct", model_name):
+        if re.match(r"meta-llama/Llama-3\.[12]-.*-Instruct", model_name):
             output = remove_trailing_eot_id(output, "<|eot_id|>")
         if re.match(r"Qwen/Qwen2.*-Instruct", model_name):
             output = remove_trailing_eot_id(output, "<|im_end|>\n")
-        if re.match(r"microsoft/Phi-3.*-instruct", model_name):
+        if re.match(r"microsoft/Phi-3-.*-instruct", model_name):
             output = remove_trailing_eot_id(output, "<|end|>\n<|endoftext|>")
 
         # preserve initial white space
@@ -383,12 +387,13 @@ def logits_to_number_pred(
     target_toks = []
 
     for inpt in inpt_toks:
-        num1, num2 = obtain_number_pair(input_string=inpt)
-        sum_result = num1 + num2
-        second_digit = (
-            str(sum_result)[-1] if tokenization_type == "one_digit" else str(sum_result)
+        operation, num1, num2 = obtain_operation_and_numbers(input_string=inpt)
+        result = OPERATIONS[operation]["operation_func"](num1, num2)
+        
+        target_digit = (
+            str(result)[-1] if tokenization_type == "one_digit" else str(result)
         )
-        target_toks.append(second_digit)
+        target_toks.append(target_digit)
 
     valid_preds: List[bool] = []
 
@@ -490,7 +495,10 @@ def ensure_same_seq_labels(
 
     for prompt in prompts[1:]:
         curr_seq_labels = extract_seq_label(prompt, model_name, tokenizer)
-        assert seq_labels == curr_seq_labels, "sequence labels mismatch!"
+        assert seq_labels == curr_seq_labels, (
+            "Sequence labels mismatch! Please ensure that all prompts are tokenized "
+            "consistently."
+        )
 
     return seq_labels.split(" ")
 
@@ -505,6 +513,7 @@ def filter_math_data(
     device: t.device,
     batch_size: int = 32,
     check_answers: bool = True,
+    operation: str = "addition",
 ) -> None:
     """
     Load a dataset from a json file and filter the data to only
@@ -526,14 +535,16 @@ def filter_math_data(
     ```
 
     Args:
+        data_dir: The directory containing the data files.
         model_name: The name of the model to use for saving the filtered data.
         model: The model to use for inference.
         tokenizer: The tokenizer to use for tokenizing the data.
         perturbation: The type of perturbation dataset we want to load.
         template: The type of template to use for the data.
-        device: The device to use for inference.
+        device: The device to use for running the model.
         batch_size: The batch size to use when doing inference on the data to filter it.
-        check_answers: Whether to check the answers or not.
+        check_answers: Whether to check the answers of the model or not.
+        operation: The mathematical operation type (addition, subtraction, multiplication, division).
 
     Returns:
         None
@@ -546,8 +557,8 @@ def filter_math_data(
         else:
             in_data_specifier += "_one_digit"
 
-    # get data
-    file_path = f"{data_dir}/{template}/math_prompts_{in_data_specifier}.json"
+    # get data - include operation in file path
+    file_path = f"{data_dir}/{template}/math_prompts_{operation}_{in_data_specifier}.json"
     math_data = load_math_data(file_path)
 
     clean_prompts_strs, corrupt_prompts_strs, answer_strs, wrong_answer_strs = (
@@ -580,11 +591,17 @@ def filter_math_data(
                 total=len(ans),
                 desc=f"Filtering Data for {perturbation}",
             ):
-                logits = model(clean_btch)[:, -1, :]
+                if type(model) == HookedTransformer:
+                    logits = model(clean_btch)[:, -1, :]
+                else:
+                    logits = model(clean_btch)[0][:, -1, :]
                 preds = t.argmax(logits, dim=-1)
                 correct_clean = t.eq(preds, clean_gt.squeeze())
 
-                logits = model(corr_batch)[:, -1, :]
+                if type(model) == HookedTransformer:
+                    logits = model(corr_batch)[:, -1, :]
+                else:
+                    logits = model(corr_batch)[0][:, -1, :]
                 preds = t.argmax(logits, dim=-1)
                 correct_corrupt = t.eq(preds, corr_gt.squeeze())
 
@@ -655,8 +672,8 @@ def filter_math_data(
     # Save the new data to a JSON file
     model_save_name = model_name.split("/")[-1].lower()
     file_path = (
-        f"{data_dir}/{template}/math_{model_save_name}_{perturbation}.json"
+        f"{data_dir}/{template}/math_{model_save_name}_{operation}_{perturbation}.json"
         if check_answers
-        else f"{data_dir}/{template}/math_{model_save_name}_{perturbation}_no_check.json"
+        else f"{data_dir}/{template}/math_{model_save_name}_{operation}_{perturbation}_no_check.json"
     )
     save_dict_to_json(data=new_data, file_path=file_path)

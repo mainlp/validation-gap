@@ -62,6 +62,7 @@ def load_data(
     batch_size: int,
     device: t.device,
     filtered: bool = True,
+    operation: str = "addition",
 ) -> tuple[PromptDataLoader, PromptDataLoader, List[str]]:
     """
     Load a filtered dataset of clean and corrupt paired input and outputs from a json file.
@@ -78,6 +79,7 @@ def load_data(
         batch_size (int): Batch size.
         device (t.device): Device to use for computation.
         filtered (bool): Whether to use filtered data where the model can classify correctly.
+        operation (str): Arithmetic operation (addition, subtraction, multiplication, division).
 
     Returns:
         tuple[PromptDataLoader, PromptDataLoader]: A tuple of trainloader, testloader, and sequence labels.
@@ -87,10 +89,12 @@ def load_data(
     return_seq_length = False if template == "full" else True
 
     path = (
-        Path(f"{data_dir}/{template}/math_{save_model_name}_{perturbation}.json")
+        Path(
+            f"{data_dir}/{template}/math_{save_model_name}_{operation}_{perturbation}.json"
+        )
         if filtered
         else Path(
-            f"{data_dir}/{template}/math_{save_model_name}_{perturbation}_no_check.json"
+            f"{data_dir}/{template}/math_{save_model_name}_{operation}_{perturbation}_no_check.json"
         )
     )
 

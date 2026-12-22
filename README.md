@@ -66,7 +66,7 @@ deactivate
 ```
 
 ## Data Generation
-To generate the mathematical reasoning datasets for different models, use:
+To generate the mathematical reasoning datasets for different models and arithmetic operations (`addition`, `subtraction`, `multiplication`, `division`), use:
 
 ```bash
 # Run directly through bash
@@ -84,6 +84,9 @@ MODELS=("meta-llama/Llama-3.2-3B-Instruct"
     "microsoft/Phi-3-mini-4k-instruct" 
     "Qwen/Qwen2.5-1.5B-Instruct" 
     "Qwen/Qwen2.5-Math-1.5B-Instruct")
+
+# Supported arithmetic operations
+OPERATIONS=("addition" "subtraction" "multiplication" "division")
 ```
 
 **Note:** This data generation step is necessary for all further experiments.

@@ -10,7 +10,8 @@ from llm_error_detection.data_prep.math_generator import (
     CORRECT_PAIRS,
     NAMES_WITH_PRONOUNS,
     OBJECTS,
-    VERBS,
+    ADDITION_VERBS,
+    SUBTRACTION_VERBS
 )
 
 INSTRUCT_TOKENS = [
@@ -155,35 +156,83 @@ def replace_operation_numbers(lst: List[str], numbers: List[int]) -> List[str]:
     if len(numbers) < 2:
         raise ValueError("The 'numbers' list must contain at least two numbers.")
 
-    first_digit = str(numbers[0])
-    second_digit = str(numbers[1])
+    first_number = str(numbers[0])
+    second_number = str(numbers[1])
 
-    def replace_except_last(
-        tokens: List[str], target: str, placeholder: str, last_placeholder: str
+    # We only treat operand replacements on the LHS of '='
+    equals_idx = find_equation_index(lst)
+    lhs_end = equals_idx if equals_idx != -1 else len(lst)
+
+    def replace_operand(
+        tokens: List[str], 
+        target: str, 
+        placeholder: str, 
+        last_placeholder: str
     ) -> List[str]:
-        count = sum(token == target for token in tokens)
-        replaced_count = 0
-        result = []
+        """Replace target operand on the LHS. If the full number token exists, replace
+        its occurrences with placeholder and mark the last one with last_placeholder.
+        If not, fall back to digit-wise adjacent matching (for 2-digit targets).
 
-        for token in tokens:
-            if token == target:
-                replaced_count += 1
-                if replaced_count == count:
-                    result.append(last_placeholder)
+        Notes:
+        - Only single or double digit operands are supported.
+        - Replacement is confined to positions strictly before '='.
+        """
+        result = list(tokens)  # copy
+        num_digits = len(target)
+
+        # Helper to replace a single full-token occurrence and track last
+        def replace_full_token_occurrences():
+            # Find all positions on LHS where the full token equals the target
+            positions = [i for i in range(lhs_end) if result[i] == target]
+            if not positions:
+                return False  # signal to try split mode
+            # Replace all but last with placeholder, last with last_placeholder
+            for idx, pos in enumerate(positions):
+                result[pos] = last_placeholder if idx == len(positions) - 1 else placeholder
+            return True
+
+        # Helper to replace adjacent digit tokens composing the target (len==2)
+        def replace_split_digit_occurrences():
+            if num_digits != 2:
+                return  # nothing to do
+            # collect start indices of occurrences
+            starts = []
+            i = 0
+            while i < lhs_end - 1:
+                if result[i] == target[0] and result[i + 1] == target[1]:
+                    starts.append(i)
+                    i += 2
                 else:
-                    result.append(placeholder)
-            else:
-                result.append(token)
+                    i += 1
+            if not starts:
+                return
+            for idx, start in enumerate(starts):
+                is_last = idx == len(starts) - 1
+                result[start] = last_placeholder if is_last else placeholder
+                result[start + 1] = last_placeholder if is_last else placeholder
+
+        if num_digits not in (1, 2):
+            raise ValueError(
+                f"Operand {target} is not allowed! Operands must be a single or double digit."
+            )
+
+        # First, try full-token replacement on LHS
+        did_full = replace_full_token_occurrences()
+        # If no full-token match, fall back to split-digit handling when applicable
+        if not did_full:
+            replace_split_digit_occurrences()
+
         return result
 
-    lst = replace_except_last(lst, first_digit, "[op1]", "[op1-in-eq]")
-    lst = replace_except_last(lst, second_digit, "[op2]", "[op2-in-eq]")
+    lst = replace_operand(lst, first_number, "[op1]", "[op1-in-eq]")
+    lst = replace_operand(lst, second_number, "[op2]", "[op2-in-eq]")
 
     return lst
 
 
 def replace_z1_and_z2_numbers(lst: List[str], numbers: List[int]) -> List[str]:
-    """Handle perurbation by replacing result numbers with [mistake] or [correct] labels.
+    """Handle perturbation by replacing result numbers with [z1] or [z2] labels.
+    Only replaces numbers that appear after the equals sign.
 
     Args:
         lst (List[str]): List of tokens to process
@@ -195,10 +244,20 @@ def replace_z1_and_z2_numbers(lst: List[str], numbers: List[int]) -> List[str]:
     if len(numbers) < 3:
         return lst
 
+    # Find the index of the equals sign
+    equals_idx = find_equation_index(lst)
+    if equals_idx == -1:
+        return lst  # No equals sign found, return unchanged
+
+    # Find the index of the equals sign
+    equals_idx = find_equation_index(lst)
+    if equals_idx == -1:
+        return lst  # No equals sign found, return unchanged
+
     num_as_str = str(numbers[2])
     first_occurence = True
     if num_as_str in lst:
-        for pos in range(len(lst) - 1):
+        for pos in range(equals_idx + 1, len(lst)):
             if lst[pos] == num_as_str:
                 if first_occurence:
                     lst[pos] = "[z1]"
@@ -206,7 +265,7 @@ def replace_z1_and_z2_numbers(lst: List[str], numbers: List[int]) -> List[str]:
                 else:
                     lst[pos] = "[z2]"
     else:
-        for pos in range(len(lst) - 1):
+        for pos in range(equals_idx + 1, len(lst) - 1):
             if str(lst[pos]) == num_as_str[0] and str(lst[pos + 1]) == num_as_str[1]:
                 if first_occurence:
                     lst[pos] = "[z1-first]"
@@ -219,9 +278,16 @@ def replace_z1_and_z2_numbers(lst: List[str], numbers: List[int]) -> List[str]:
     if len(numbers) == 4:
         num_as_str = str(numbers[3])
         if num_as_str in lst:
-            lst = [item.replace(num_as_str, "[z2]") for item in lst]
+            # Only replace occurrences after the equals sign
+            for pos in range(equals_idx + 1, len(lst)):
+                if lst[pos] == num_as_str:
+                    lst[pos] = "[z2]"
+            # Only replace occurrences after the equals sign
+            for pos in range(equals_idx + 1, len(lst)):
+                if lst[pos] == num_as_str:
+                    lst[pos] = "[z2]"
         else:
-            for pos in range(len(lst) - 1):
+            for pos in range(equals_idx + 1, len(lst) - 1):
                 if (
                     str(lst[pos]) == num_as_str[0]
                     and str(lst[pos + 1]) == num_as_str[1]
@@ -264,15 +330,35 @@ def replace_pairs(lst: List[str]) -> List[str]:
 
 
 def replace_operators(lst: List[str]) -> List[str]:
-    """Replace + and = signs with them inside square brackets.
+    """Replace mathematical operators and = signs with them inside square brackets.
 
     Args:
         lst (List[str]): List of tokens to process
 
     Returns:
-        List[str]: List with + and = signs replaced by [plus] and [equals]
+        List[str]: List with mathematical operators replaced by appropriate labels
+        List[str]: List with mathematical operators replaced by appropriate labels
     """
-    lst = [item.replace("+", "[plus]").replace("=", "[equals]") for item in lst]
+    lst = [
+        item.replace("+", "[plus]")
+        .replace("-", "[minus]")
+        .replace("*", "[multiply]")
+        .replace("/", "[divide]")
+        .replace("=", "[equals]")
+        if item in ["+", "-", "*", "/", "=", " +", " -", " *", " /", " ="]
+        else item
+        for item in lst 
+    ]
+    lst = [
+        item.replace("+", "[plus]")
+        .replace("-", "[minus]")
+        .replace("*", "[multiply]")
+        .replace("/", "[divide]")
+        .replace("=", "[equals]")
+        if item in ["+", "-", "*", "/", "=", " +", " -", " *", " /", " ="]
+        else item
+        for item in lst 
+    ]
     return lst
 
 
@@ -285,7 +371,12 @@ def replace_variables(lst: List[str]) -> List[str]:
     Returns:
         List[str]: List with elements replaced by placeholders
     """
-    variables = [names for names, _ in NAMES_WITH_PRONOUNS], OBJECTS, VERBS
+    # Include all operation-specific verbs
+    all_verbs = ADDITION_VERBS + SUBTRACTION_VERBS
+    # Remove duplicates while preserving order
+    unique_verbs = list(dict.fromkeys(all_verbs))
+    
+    variables = [names for names, _ in NAMES_WITH_PRONOUNS], OBJECTS, unique_verbs
     special_tokens = ["name", "object", "verb"]
 
     for pos, item in enumerate(lst):
@@ -414,9 +505,16 @@ def gen_seq_labels(
         seq_labels = replace_dates(seq_labels)
     seq_labels = replace_instruct_tokens(seq_labels)
 
-    space_tokenized_string = "".join(seq_labels).split()
-    numbers = [int(token) for token in space_tokenized_string if token.isdigit()]
-    numbers = list(dict.fromkeys(numbers))
+    space_tokenized_string_before_equal = "".join(seq_labels).split("=")[0].split()
+    space_tokenized_string_after_equal = "".join(seq_labels).split("=")[1].split()
+    numbers_before_equal = [int(token) for token in space_tokenized_string_before_equal if token.isdigit()]
+    numbers_after_equal = [int(token) for token in space_tokenized_string_after_equal if token.isdigit()]
+    numbers = list(dict.fromkeys(numbers_before_equal)) + list(dict.fromkeys(numbers_after_equal))
+    space_tokenized_string_before_equal = "".join(seq_labels).split("=")[0].split()
+    space_tokenized_string_after_equal = "".join(seq_labels).split("=")[1].split()
+    numbers_before_equal = [int(token) for token in space_tokenized_string_before_equal if token.isdigit()]
+    numbers_after_equal = [int(token) for token in space_tokenized_string_after_equal if token.isdigit()]
+    numbers = list(dict.fromkeys(numbers_before_equal)) + list(dict.fromkeys(numbers_after_equal))
 
     seq_labels = replace_numbers(seq_labels, numbers)
     seq_labels = replace_pairs(seq_labels)
